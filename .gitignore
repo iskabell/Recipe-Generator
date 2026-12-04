@@ -219,3 +219,12 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 Data/sample_cache/
+
+# Cleaned dataset output (from clean_*.py scripts).
+# Scoped to specific subfolders: git on Windows ignores case, so a bare
+# "data/" would also hide everything under Data/.
+/data/cleaned/
+/data/raw/
+/data/processed/
+*.zip
+!Data/grocery_store/archives/*.zip
