@@ -6,42 +6,38 @@ Author: Mason
 
 ## Goal
 
-One Jupyter notebook, with no frontend, server or API calls. **We build and
-train our own vision model.** It takes an image with several different foods
-and outputs which foods it sees, then a list of recipes that use them.
+It works in two steps:
+1. **Our own vision model** (we build and train it) finds which foods are in
+   the photo.
+2. **A recipe lookup** finds the recipes that use those foods and ranks them.
+
+The food list from step 1 is also printed, so you can see why each recipe was
+picked.
 
 Cell order:
 1. Data processing
 2. Build the model
 3. Train it, with plots of how well it performs
-4. Several cells that each take an image path and print the output
+4. Recipe lookup
+5. Several cells that each take an image path and print the recipe list
 
 ```
-image path ─> [our model] ─> foods detected ─> recipe lookup ─> recipe list
+image path ─> [our model] ─> foods detected ─> [recipe lookup] ─> recipe list
+                              (middle step)                       (final output)
 ```
 
-Generating text (writing sentences or captions) is out of scope for now. The
-model's output is a list of food labels with scores.
+The model itself outputs food labels with scores, not recipes: we have photos
+labeled with foods, but no photos labeled with recipes, so the lookup handles
+that last step. Generating text (writing sentences or captions) is out of
+scope for now.
 
 ---
 
-## Data we use (all on `main`, not yet on `Mason`)
 
 | File | Used for |
 | --- | --- |
 | `Data/grocery_store/` | 5,421 labeled food photos, 43 foods (fruit, veg, dairy), 224x224 |
 | `recipes_slim.csv.gz` | 228,837 Food.com recipes with normalized ingredient lists + ratings |
-
-**Step 0 (decided): merge `main` into `Mason`.** This brings in the Grocery
-Store data, the recipe files and `text_utils.py`, and keeps your existing
-`Data/Data_example.py`. It happens only once Mason gives the go to build.
-
-**Problem:** every Grocery Store photo shows **one** food, but our input is a
-photo of **many** foods.
-**Fix (data processing):** build synthetic **collages** that paste 1-4
-different food photos into a 2x2 grid. The label is every food in the collage.
-This teaches the model to report several foods from a single image, using only
-data we already have.
 
 ---
 
@@ -142,42 +138,3 @@ if not). Then save the trained head to `outputs/food_tagger_head.pt`.
     helper that prepares any photo the same way as the training images.
 - Plain functions stay in the notebook cells, each with a one-line comment and
   a one-sentence docstring.
-- No API keys are needed.
-
-## Libraries
-
-| Library | Installed? |
-| --- | --- |
-| torch, torchvision, pandas, numpy, matplotlib, Pillow | Yes |
-| ipykernel (runs the notebook in VS Code) | Yes |
-| jupyter / notebook (only needed outside VS Code) | No |
-| ResNet18 pretrained weights (~45 MB) | Downloads automatically on first run |
-
----
-
-## Known limits (fine for bare bones)
-
-- **The model only knows 43 foods** (fruit, vegetables, dairy). It can't detect
-  chicken, rice, pasta, spices and so on. Fixing that needs more labeled data.
-- **Collages are not real photos.** Results on a real cluttered fridge photo
-  will be worse than the test scores. Test on a few of our own photos to see
-  by how much.
-- **The encoder is frozen.** Fine-tuning its last layers could improve
-  accuracy, but it's much slower on CPU.
-- **No recipe steps:** `recipes_slim` only has names, ingredients, time and
-  ratings.
-
-## Possible next steps after it works
-1. Unfreeze ResNet18's last block and fine-tune.
-2. Add more foods from the HF food-ingredients dataset (what
-   `Data_example.py` already samples).
-3. A "words" stage later: turn the detected foods into a text description or
-   recipe suggestion.
-
----
-
-## Next steps
-1. Mason reviews and approves this plan.
-2. On approval: merge `main` into `Mason`.
-3. Build `food_model.py`, test it on its own, then build the notebook cell by
-   cell.
