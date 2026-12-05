@@ -31,6 +31,18 @@ MIN_SIDE = 64           # drop images smaller than this (px)
 MIN_PER_CLASS = 10      # flag ingredients with fewer images than this
 # ----------------------------
 
+BAD_IMAGES_FILE = "bad_images.txt"   # one output filename per line, # for comments
+
+
+def load_bad_images(filename=BAD_IMAGES_FILE):
+    """Filenames (e.g. lemon_2527.jpg) to leave out of the cleaned dataset."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    if not os.path.exists(path):
+        print(f"WARNING: {path} not found, nothing will be skipped")
+        return set()
+    with open(path) as f:
+        names = (line.split("#")[0].strip() for line in f)
+        return {n for n in names if n}
 
 def clean_text(text) -> str:
     """Lowercase, trim, collapse whitespace, drop odd symbols."""
@@ -53,7 +65,11 @@ def main():
     print(f"Loaded {len(ds)} rows. Columns: {ds.column_names}")
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-
+    
+    bad_images = load_bad_images()
+    removed = set()
+    print(f"Loaded {len(bad_images)} manually flagged images to skip")
+    
     seen = {}                       # phash -> ingredient it was first seen under
     cross_label_dupes = []          # same image, different ingredient label
     stats = Counter()
@@ -67,6 +83,16 @@ def main():
         if not ingredient:
             stats["missing_label"] += 1
             continue
+
+        # 1b. Skip images flagged in bad_images.txt
+        folder = to_folder_name(ingredient)
+        filename = f"{folder}_{i}.jpg"
+        if filename in bad_images:
+            stats["manually_removed"] += 1
+            removed.add(filename)
+            continue
+
+        # 2. Load image safely
 
         # 2. Load image safely
         try:
@@ -93,10 +119,8 @@ def main():
         seen[h] = ingredient
 
         # 5. Resize and save into one folder per ingredient
-        folder = to_folder_name(ingredient)
         class_dir = os.path.join(OUTPUT_DIR, folder)
         os.makedirs(class_dir, exist_ok=True)
-        filename = f"{folder}_{i}.jpg"
         img.resize(IMG_SIZE, Image.LANCZOS).save(
             os.path.join(class_dir, filename), quality=95
         )
@@ -110,7 +134,11 @@ def main():
             }
         )
         stats["kept"] += 1
-
+    unmatched = bad_images - removed
+    if unmatched:
+        print(f"WARNING: {len(unmatched)} entries in {BAD_IMAGES_FILE} were not skipped "
+            f"(typo, or already dropped as a duplicate/corrupt): {sorted(unmatched)}")
+    
     # 6. Save metadata (keeps category/subcategory, useful for recipe generation later)
     df = pd.DataFrame(records)
     df.to_csv(os.path.join(OUTPUT_DIR, "metadata.csv"), index=False)

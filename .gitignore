@@ -222,3 +222,7 @@ __marimo__/
 # Cleaned dataset output
 data/
 *.zip
+models/
+*.pt
+my_photos/
+.venv-vlm/
