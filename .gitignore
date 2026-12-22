@@ -229,3 +229,9 @@ Data/sample_cache/
 *.zip
 !Data/grocery_store/archives/*.zip
 .vscode/settings.json
+
+# VLM / training outputs (from justin-rico-data)
+models/
+*.pt
+my_photos/
+.venv-vlm/
