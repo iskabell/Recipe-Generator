@@ -1,13 +1,17 @@
 """
 Match a list of ingredients to recipes for the Recipe-Generator project.
 
-Give it the ingredients you have and it ranks the recipes in
-allrecipes_cleaned.csv by how many of their ingredients you already own.
+Give it the ingredients you have and it ranks the 228,837 Food.com recipes in
+recipes_slim.csv.gz by how many of their ingredients you already own.
 
 Run from the repository root (needs only the Python standard library):
 
     python recipe_matcher.py "chicken, garlic, onion, rice"
     python recipe_matcher.py "eggs, milk, flour" --top 5 --sort share
+
+The smaller AllRecipes set still works:
+
+    python recipe_matcher.py "eggs, milk" --recipes Data/allrecipes_cleaned.csv
 
 Or from Python:
 
@@ -25,8 +29,10 @@ HOW INGREDIENTS ARE COMPARED
     vegetable, say "bell pepper".
 
 HOW RECIPES ARE RANKED (assumptions for the team to review)
-  * sort="count" (default): most of your ingredients used first, then fewest
-    missing, then rating.
+  * sort="count" (default): most of your ingredients used first, then the
+    largest fraction of the recipe covered, then rating. Each ingredient you
+    give counts once, even if the recipe lists several kinds of it. Food.com ratings with few reviews are pulled toward
+    the average, so one 5-star review does not beat hundreds of 4.8s.
   * sort="share": the largest fraction of the recipe covered first. This
     favors short recipes you can nearly make right now.
   * Salt, water and other staples count like any other ingredient, so list
@@ -35,13 +41,18 @@ HOW RECIPES ARE RANKED (assumptions for the team to review)
 import argparse
 import csv
 import functools
+import gzip
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-RECIPES_CSV = ROOT / "allrecipes_cleaned.csv"
+RECIPES_CSV = ROOT / "recipes_slim.csv.gz"
 LABELS_CSV = ROOT / "Data/grocery_store/processed/labels.csv"
+
+AVERAGE_RATING = 4.66    # mean Food.com rating (recipes_cleaning_report.md)
+PRIOR_RATINGS = 5        # how many average reviews every recipe starts with
 
 # --------------------------------------------------------------------------
 # Word lists used to compare names
@@ -64,10 +75,11 @@ NOISE_WORDS = set("""
 """.split())
 
 # ...except in these names, where they are part of the food.
-FIXED_NAMES = ("hot sauce", "hot pepper sauce", "hot dog", "hot chocolate",
+FIXED_NAMES = ("hot sauce", "hot pepper", "hot dog", "hot chocolate",
                "whole wheat")
 
-IRREGULAR = {"leaves": "leaf", "halves": "half", "loaves": "loaf"}
+IRREGULAR = {"leaves": "leaf", "halves": "half", "loaves": "loaf",
+             "chilies": "chili", "chily": "chili"}   # Food.com data says "chily"
 # Words ending in "s" that are already singular.
 NOT_PLURAL = {"asparagus", "hummus", "couscous", "molasses", "swiss", "bass",
               "citrus", "schnapps", "octopus", "watercress"}
@@ -78,6 +90,11 @@ ALIASES = {
     "green pepper": "green bell pepper",
     "yellow pepper": "yellow bell pepper",
     "jalapeno": "jalapeno pepper",
+    "garlic clove": "garlic",
+    "vanilla": "vanilla extract",
+    "vanilla essence": "vanilla extract",
+    "bread crumb": "breadcrumb",
+    "soymilk": "soy milk",
     "scallion": "green onion",
     "spring onion": "green onion",
     "aubergine": "eggplant",
@@ -179,6 +196,8 @@ def normalize(name, aliases=USER_ALIASES):
     text = re.sub(r"[^a-z\s]", " ", text)
     # "tomatoes with juice", "butter at room temperature" -> the food itself
     text = re.split(r"\b(?:with|at|as needed)\b", text)[0]
+    # "tuna in water", "tomatoes packed in oil" -> the food itself
+    text = re.split(r"\b(?:packed )?in (?:\w+ )*(?:juice|oil|water|syrup)\b", text)[0]
     words = [singular(w) for w in text.split()]
     cleaned = " ".join(words)
     keep = {w for food in FIXED_NAMES if food in cleaned for w in food.split()}
@@ -248,8 +267,23 @@ def _recover_lost_names(raw_ingredients):
     return [name for name in names if name]
 
 
+@functools.lru_cache(maxsize=None)
+def _foodcom_names(raw):
+    """Cleaned names for one Food.com ingredient ("salt and pepper" is two)."""
+    both = re.fullmatch(r"(.*\bsalt) (?:&|and) (.*\bpepper)", raw)
+    parts = both.groups() if both else (raw,)
+    # Keep the original if cleaning removes everything ("m&m'").
+    return tuple(normalize(part, RECIPE_ALIASES) or part for part in parts)
+
+
+def foodcom_ingredients(row):
+    """Cleaned, de-duplicated ingredient names for one Food.com row."""
+    return tuple(dict.fromkeys(name for raw in json.loads(row["ingredients_norm"])
+                               for name in _foodcom_names(raw)))
+
+
 def recipe_ingredients(row):
-    """Cleaned, de-duplicated ingredient names for one row of the CSV."""
+    """Cleaned, de-duplicated ingredient names for one AllRecipes row."""
     names = [normalize(i, RECIPE_ALIASES) for i in row["ingredients"].split(" | ")]
     if "" in names:
         names += _recover_lost_names(row["ingredients_raw"].split(" | "))
@@ -262,6 +296,17 @@ class Recipe:
     ingredients: tuple
     rating: float | None = None
     total_minutes: float | None = None
+    n_ratings: int | None = None       # None if the data does not say
+
+    @property
+    def rank_rating(self):
+        """Rating used for ranking: few reviews are pulled toward the average."""
+        if self.rating is None:
+            return 0
+        if self.n_ratings is None:
+            return self.rating
+        return ((self.rating * self.n_ratings + AVERAGE_RATING * PRIOR_RATINGS)
+                / (self.n_ratings + PRIOR_RATINGS))
 
 
 @dataclass(frozen=True)
@@ -269,23 +314,40 @@ class Match:
     recipe: Recipe
     matched: tuple
     missing: tuple
+    used: int                          # how many of the given ingredients it uses
 
     @property
     def share(self):
         return len(self.matched) / len(self.recipe.ingredients)
 
 
+def _foodcom_recipe(row):
+    return Recipe(
+        name=" ".join(row["name"].split()),
+        ingredients=foodcom_ingredients(row),
+        rating=float(row["avg_rating"]) if row["avg_rating"] else None,
+        total_minutes=float(row["minutes"]) if row["minutes"] else None,
+        n_ratings=int(float(row["n_ratings"] or 0)),
+    )
+
+
+def _allrecipes_recipe(row):
+    return Recipe(
+        name=row["recipe_name"],
+        ingredients=recipe_ingredients(row),
+        rating=float(row["rating"]) if row["rating"] else None,
+        total_minutes=float(row["total_minutes"]) if row["total_minutes"] else None,
+    )
+
+
 def load_recipes(path=RECIPES_CSV):
-    with open(path, newline="", encoding="utf-8") as f:
-        recipes = [
-            Recipe(
-                name=row["recipe_name"],
-                ingredients=recipe_ingredients(row),
-                rating=float(row["rating"]) if row["rating"] else None,
-                total_minutes=float(row["total_minutes"]) if row["total_minutes"] else None,
-            )
-            for row in csv.DictReader(f)
-        ]
+    """Read either recipe file; the columns say which one it is."""
+    open_file = gzip.open if str(path).endswith(".gz") else open
+    with open_file(path, "rt", newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        is_foodcom = "ingredients_norm" in reader.fieldnames
+        to_recipe = _foodcom_recipe if is_foodcom else _allrecipes_recipe
+        recipes = [to_recipe(row) for row in reader]
     return [r for r in recipes if r.ingredients]
 
 
@@ -317,11 +379,12 @@ class RecipeMatcher:
         if sort not in ("count", "share"):
             raise ValueError(f"sort must be 'count' or 'share', not {sort!r}")
 
-        covered, unknown = set(), []
+        covered, unknown = {}, []       # covered: recipe name -> given foods
         for item in ingredients:
             have = normalize(item)
             hits = {need for need in self.vocabulary if ingredients_match(have, need)}
-            covered |= hits
+            for need in hits:
+                covered.setdefault(need, set()).add(have)
             if not hits:
                 unknown.append(item)
 
@@ -330,12 +393,15 @@ class RecipeMatcher:
             matched = tuple(i for i in recipe.ingredients if i in covered)
             if matched:
                 missing = tuple(i for i in recipe.ingredients if i not in covered)
-                matches.append(Match(recipe, matched, missing))
+                foods = set().union(*(covered[i] for i in matched))
+                # "onion, red onion" for a recipe with one onion is one use.
+                used = min(len(foods), len(matched))
+                matches.append(Match(recipe, matched, missing, used))
 
         def rank(m):
-            count, share = len(m.matched), m.share
+            count, share = m.used, m.share
             first = (count, share) if sort == "count" else (share, count)
-            return (-first[0], -first[1], -(m.recipe.rating or 0), m.recipe.name)
+            return (-first[0], -first[1], -m.recipe.rank_rating, m.recipe.name)
 
         return sorted(matches, key=rank)[:top], unknown
 
@@ -346,7 +412,7 @@ def main():
     ap.add_argument("--top", type=int, default=10, help="number of recipes to show")
     ap.add_argument("--sort", choices=["count", "share"], default="count",
                     help="count = most ingredients matched; share = most complete recipe")
-    ap.add_argument("--recipes", type=Path, default=RECIPES_CSV, help="recipe CSV file")
+    ap.add_argument("--recipes", type=Path, default=RECIPES_CSV, help="recipe CSV file (may be .gz)")
     args = ap.parse_args()
 
     items = [i.strip() for i in args.ingredients.split(",") if i.strip()]
@@ -361,8 +427,9 @@ def main():
     for n, m in enumerate(matches, 1):
         rating = f", rated {m.recipe.rating:g}" if m.recipe.rating else ""
         minutes = f", {m.recipe.total_minutes:g} min" if m.recipe.total_minutes else ""
-        print(f"{n}. {m.recipe.name}: {len(m.matched)} of "
-              f"{len(m.recipe.ingredients)} ingredients ({m.share:.0%}){rating}{minutes}")
+        print(f"{n}. {m.recipe.name}: uses {m.used} of your {len(items)}, covers "
+              f"{len(m.matched)} of its {len(m.recipe.ingredients)} ingredients "
+              f"({m.share:.0%}){rating}{minutes}")
         print(f"   have: {', '.join(m.matched)}")
         print(f"   need: {', '.join(m.missing) or 'nothing else'}")
 
