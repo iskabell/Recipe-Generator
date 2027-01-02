@@ -235,3 +235,13 @@ models/
 *.pt
 my_photos/
 .venv-vlm/
+
+# generated data and models
+/data/merged/
+/data/cleaned/
+/data/*.zip
+models/
+*.pt
+my_photos/
+.venv-vlm/
+.DS_Store

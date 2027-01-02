@@ -81,6 +81,10 @@ GROUP_SUFFIXES = {
     "_lentils": "lentils",
     "_cabbage": "cabbage",
 }
+
+GROUP_PREFIXES = {
+    "sprouted_": "sprouts",
+}
 # Exact renames (variant -> group)
 GROUP_EXACT = {
     "swiss_chard": "chard", "chard_stalk": "chard",
@@ -97,6 +101,39 @@ GROUP_EXACT = {
 }
 # Never group these, even if they match a suffix above (they change a recipe).
 KEEP_SEPARATE = {"almond_flour", "coconut_flour"}
+
+# ---- Team decisions: same ingredient under a different name or packaging ----
+GROUP_EXACT.update({
+    "buffalo": "bison",     # buffalo meat is bison
+    "deer": "venison",      # deer meat is venison (elk is left separate; add "elk": "venison" if the team agrees)
+})
+# Canned and jarred ingredients become the plain ingredient
+CANNED_TO_BASE = {
+    # fruit
+    "canned_apples": "apple", "canned_apricots": "apricot", "canned_cherries": "cherry",
+    "canned_lychee": "lychee", "canned_mandarin_oranges": "mandarin", "canned_mango": "mango",
+    "canned_peaches": "peach", "canned_pears": "pear", "canned_pineapples": "pineapple",
+    # vegetables
+    "canned_beets": "beet", "canned_carrots": "carrot", "canned_corn": "corn",
+    "canned_green_beans": "green_beans", "canned_mushrooms": "mushroom", "canned_peas": "green_peas",
+    "canned_pumpkin": "pumpkin", "canned_tomatoes": "tomato",
+    "canned_artichoke_hearts": "artichoke", "jarred_artichokes": "artichoke",
+    "jarred_capers": "capers", "jarred_horseradish": "horseradish",
+    # beans
+    "canned_black_beans": "black_beans", "canned_cannellini_beans": "cannellini_beans",
+    "canned_chickpeas": "chickpeas", "canned_kidney_beans": "kidney_beans",
+    "canned_lima_beans": "lima_beans", "canned_navy_beans": "navy_beans",
+    "canned_pinto_beans": "pinto_beans",
+    # fish and shellfish
+    "canned_anchovies": "anchovies", "canned_clams": "clams", "canned_crab": "crab",
+    "canned_mackerel": "mackerel", "canned_oysters": "oysters", "canned_salmon": "salmon",
+    "canned_sardines": "sardines", "canned_shrimp": "shrimp", "canned_trout": "trout",
+    "canned_tuna": "tuna",
+}
+GROUP_EXACT.update(CANNED_TO_BASE)
+# Left separate on purpose (a different prepared food, not just a packaged ingredient):
+# canned_baked_beans, canned_refried_beans, canned_fruit_cocktail, jarred_pasta_sauce,
+# jarred_pesto, jarred_pickles, jarred_salsa, jarred_sun_dried_tomatoes, jarred_peppers
 
 # Your call - uncomment to group more. Check recipes still make sense first.
 # GROUP_SUFFIXES["_oil"] = "oil"                 # olive vs sesame oil differ in cooking
@@ -127,6 +164,11 @@ def canonical_label(name) -> str:
     orig = norm_name(name)
     label = SYNONYMS.get(orig, orig)
     label = GROUP_EXACT.get(label, label)
+    if label not in KEEP_SEPARATE:
+        for prefix, group in GROUP_PREFIXES.items():
+            if label.startswith(prefix):
+                label = group
+                break
     if label not in KEEP_SEPARATE:
         for suffix, group in GROUP_SUFFIXES.items():
             if label.endswith(suffix):
